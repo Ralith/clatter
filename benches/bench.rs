@@ -1,40 +1,82 @@
 use std::array;
+use std::hint::black_box;
 
-use bencher::{benchmark_group, benchmark_main, black_box, Bencher};
+use bencher::{benchmark_group, benchmark_main, Bencher};
 use clatter::{Simplex1d, Simplex2d, Simplex3d};
 use fearless_simd::{dispatch, Level, Simd, SimdBase};
 
+/// Number of samples processed per iteration. Must be a multiple of the widest supported SIMD
+/// width (16 lanes for AVX-512) so that the `chunks_exact` loops below do real work everywhere.
+const LEN: usize = 1024;
+/// Extra samples beyond `LEN` so each iteration can start at a different offset. Varying the
+/// input data between iterations keeps the optimizer from hoisting the sampling out of the loop.
+const SLACK: usize = 64;
+
+// Note that `dispatch!` intentionally appears *inside* `bench.iter`'s closure. `Bencher::iter` is
+// not inlined, so sampling code passed to it directly would be compiled without the target features
+// selected by the dispatcher, scalarizing the vector types and producing meaningless timings.
+
 fn simplex_1d(bench: &mut Bencher) {
+    let x: [f32; LEN + SLACK] = array::from_fn(|i| 0.5 + i as f32 * 0.2);
+    let mut out = [0.0; LEN];
     let level = Level::new();
-    dispatch!(level, simd => bench.iter(|| {
-        let x = array::from_fn::<f32, 8, _>(|i| black_box(0.5 + i as f32 * 0.2));
-        let mut out = [0.0; 8];
-         sample_1d(simd, &x, &mut out);
-        black_box(out);
-    }));
+    let mut offset = 0;
+    bench.iter(|| {
+        let start = offset;
+        offset = (offset + 1) & (SLACK - 1);
+        dispatch!(level, simd => {
+            sample_1d(simd, black_box(&x[start..start + LEN]), &mut out);
+            black_box(&out);
+        });
+    });
 }
 
 fn simplex_2d(bench: &mut Bencher) {
+    let x: [f32; LEN + SLACK] = array::from_fn(|i| 0.5 + i as f32 * 0.2);
+    let y = x;
+    let mut out = [0.0; LEN];
     let level = Level::new();
-    dispatch!(level, simd => bench.iter(|| {
-        let x = array::from_fn::<f32, 8, _>(|i| black_box(0.5 + i as f32 * 0.2));
-        let y = x;
-        let mut out = [0.0; 8];
-        sample_2d(simd, [&x, &y], &mut out);
-        black_box(out);
-    }));
+    let mut offset = 0;
+    bench.iter(|| {
+        let start = offset;
+        offset = (offset + 1) & (SLACK - 1);
+        dispatch!(level, simd => {
+            sample_2d(
+                simd,
+                [
+                    black_box(&x[start..start + LEN]),
+                    black_box(&y[start..start + LEN]),
+                ],
+                &mut out,
+            );
+            black_box(&out);
+        });
+    });
 }
 
 fn simplex_3d(bench: &mut Bencher) {
+    let x: [f32; LEN + SLACK] = array::from_fn(|i| 0.5 + i as f32 * 0.2);
+    let y = x;
+    let z = x;
+    let mut out = [0.0; LEN];
     let level = Level::new();
-    dispatch!(level, simd => bench.iter(|| {
-        let x = array::from_fn::<f32, 8, _>(|i| black_box(0.5 + i as f32 * 0.2));
-        let y = x;
-        let z = x;
-        let mut out = [0.0; 8];
-        sample_3d(simd, [&x, &y, &z], &mut out);
-        black_box(out);
-    }));
+    let mut offset = 0;
+    bench.iter(|| {
+        let start = offset;
+        offset = (offset + 1) & (SLACK - 1);
+        dispatch!(level, simd => {
+            sample_3d(
+                simd,
+                [
+                    black_box(&x[start..start + LEN]),
+                    black_box(&y[start..start + LEN]),
+                    black_box(&z[start..start + LEN]),
+                ],
+                &mut out,
+            );
+            black_box(&out);
+        });
+    });
 }
 
 benchmark_group!(benches, simplex_1d, simplex_2d, simplex_3d);
