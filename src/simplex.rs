@@ -235,10 +235,19 @@ impl Simplex3d {
 
         // Compute base weight factors associated with each vertex, `0.5 - v . v` where v is the
         // difference between the sample point and the vertex.
-        let t0 = (-x0 * x0 - y0 * y0 - z0 * z0 + 0.5).max(0.0);
-        let t1 = (-x1 * x1 - y1 * y1 - z1 * z1 + 0.5).max(0.0);
-        let t2 = (-x2 * x2 - y2 * y2 - z2 * z2 + 0.5).max(0.0);
-        let t3 = (-x3 * x3 - y3 * y3 - z3 * z3 + 0.5).max(0.0);
+        // These FMA operations are equivalent to: let t = max(0, 0.5 - x*x - y*y - z*z)
+        let t0 = z0
+            .mul_add(-z0, y0.mul_add(-y0, x0.mul_add(-x0, 0.5)))
+            .max(0.0);
+        let t1 = z1
+            .mul_add(-z1, y1.mul_add(-y1, x1.mul_add(-x1, 0.5)))
+            .max(0.0);
+        let t2 = z2
+            .mul_add(-z2, y2.mul_add(-y2, x2.mul_add(-x2, 0.5)))
+            .max(0.0);
+        let t3 = z3
+            .mul_add(-z3, y3.mul_add(-y3, x3.mul_add(-x3, 0.5)))
+            .max(0.0);
 
         // Square weights
         let t20 = t0 * t0;
