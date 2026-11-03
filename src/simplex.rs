@@ -264,24 +264,20 @@ impl Simplex3d {
         // Compute contribution from each vertex
         let g0 = Gradient3d::<S>::new(self.seed, p0);
         let g0d = g0.dot([x0, y0, z0]);
-        let v0 = t40 * g0d;
 
         let g1 = Gradient3d::<S>::new(self.seed, p1);
         let g1d = g1.dot([x1, y1, z1]);
-        let v1 = t41 * g1d;
 
         let g2 = Gradient3d::<S>::new(self.seed, p2);
         let g2d = g2.dot([x2, y2, z2]);
-        let v2 = t42 * g2d;
 
         let g3 = Gradient3d::<S>::new(self.seed, p3);
         let g3d = g3.dot([x3, y3, z3]);
-        let v3 = t43 * g3d;
 
         // Scaling factor found by numerical optimization
         const SCALE: f32 = 67.79816627147162;
         Sample {
-            value: (v3 + v2 + v1 + v0) * SCALE,
+            value: t43.mul_add(g3d, t42.mul_add(g2d, t41.mul_add(g1d, t40 * g0d))) * SCALE,
             derivative: {
                 let temp0 = t20 * t0 * g0d;
                 let mut dnoise_dx = temp0 * x0;
