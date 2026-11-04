@@ -476,52 +476,52 @@ impl Simplex4d {
         Sample {
             value: (n0 + n1 + n2 + n3 + n4) * SCALE,
             derivative: {
-                let temp = t02 * t0 * g0d;
-                let mut dvdx = temp * x0;
-                let mut dvdy = temp * y0;
-                let mut dvdz = temp * z0;
-                let mut dvdw = temp * w0;
+                let q0 = t02 * t0 * g0d;
+                let q1 = t12 * t1 * g1d;
+                let q2 = t22 * t2 * g2d;
+                let q3 = t32 * t3 * g3d;
+                let q4 = t42 * t4 * g4d;
 
-                let temp = t12 * t1 * g1d;
-                dvdx += temp * x1;
-                dvdy += temp * y1;
-                dvdz += temp * z1;
-                dvdw += temp * w1;
-
-                let temp = t22 * t2 * g2d;
-                dvdx += temp * x2;
-                dvdy += temp * y2;
-                dvdz += temp * z2;
-                dvdw += temp * w2;
-
-                let temp = t32 * t3 * g3d;
-                dvdx += temp * x3;
-                dvdy += temp * y3;
-                dvdz += temp * z3;
-                dvdw += temp * w3;
-
-                let temp = t42 * t4 * g4d;
-                dvdx += temp * x4;
-                dvdy += temp * y4;
-                dvdz += temp * z4;
-                dvdw += temp * w4;
-
-                dvdx *= -8.0;
-                dvdy *= -8.0;
-                dvdz *= -8.0;
-                dvdw *= -8.0;
+                let dvdx = q4.mul_add(x4, q3.mul_add(x3, q2.mul_add(x2, q1.mul_add(x1, q0 * x0))));
+                let dvdy = q4.mul_add(y4, q3.mul_add(y3, q2.mul_add(y2, q1.mul_add(y1, q0 * y0))));
+                let dvdz = q4.mul_add(z4, q3.mul_add(z3, q2.mul_add(z2, q1.mul_add(z1, q0 * z0))));
+                let dvdw = q4.mul_add(w4, q3.mul_add(w3, q2.mul_add(w2, q1.mul_add(w1, q0 * w0))));
 
                 let g0 = gi0.vector();
                 let g1 = gi1.vector();
                 let g2 = gi2.vector();
                 let g3 = gi3.vector();
                 let g4 = gi4.vector();
-                dvdx += t04 * g0[0] + t14 * g1[0] + t24 * g2[0] + t34 * g3[0] + t44 * g4[0];
-                dvdy += t04 * g0[1] + t14 * g1[1] + t24 * g2[1] + t34 * g3[1] + t44 * g4[1];
-                dvdz += t04 * g0[2] + t14 * g1[2] + t24 * g2[2] + t34 * g3[2] + t44 * g4[2];
-                dvdw += t04 * g0[3] + t14 * g1[3] + t24 * g2[3] + t34 * g3[3] + t44 * g4[3];
+                let dvdx = dvdx.mul_add(
+                    -8.0,
+                    t04.mul_add(
+                        g0[0],
+                        t14.mul_add(g1[0], t24.mul_add(g2[0], t34.mul_add(g3[0], t44 * g4[0]))),
+                    ),
+                );
+                let dvdy = dvdy.mul_add(
+                    -8.0,
+                    t04.mul_add(
+                        g0[1],
+                        t14.mul_add(g1[1], t24.mul_add(g2[1], t34.mul_add(g3[1], t44 * g4[1]))),
+                    ),
+                );
+                let dvdz = dvdz.mul_add(
+                    -8.0,
+                    t04.mul_add(
+                        g0[2],
+                        t14.mul_add(g1[2], t24.mul_add(g2[2], t34.mul_add(g3[2], t44 * g4[2]))),
+                    ),
+                );
+                let dvdw = dvdw.mul_add(
+                    -8.0,
+                    t04.mul_add(
+                        g0[3],
+                        t14.mul_add(g1[3], t24.mul_add(g2[3], t34.mul_add(g3[3], t44 * g4[3]))),
+                    ),
+                );
 
-                [dvdx, dvdy, dvdz, dvdw].map(|x| x * SCALE)
+                [dvdx * SCALE, dvdy * SCALE, dvdz * SCALE, dvdw * SCALE]
             },
         }
     }
