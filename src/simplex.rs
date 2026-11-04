@@ -575,45 +575,21 @@ impl<S: Simd> Gradient4d<S> {
     /// Slower than `dot` and only needed to compute derivatives
     #[inline(always)]
     fn vector(&self) -> [S::f32s; 4] {
-        // Select axes
-        //       h: u  v  w
-        // 24..=31: y, z, t
-        // 17..=23: x, z, t
-        //  8..=16: x, y, t
-        //  0..=7 : x, y, z
-        let gx = self
-            .l24
-            .select(
-                S::u32s::splat(self.l8.token(), 1),
-                S::u32s::splat(self.l8.token(), 0),
-            )
-            .bitcast::<S::i32s>();
-        let gy = (self.l16 | !self.l24)
-            .select(
-                S::u32s::splat(self.l8.token(), 1),
-                S::u32s::splat(self.l8.token(), 0),
-            )
-            .bitcast::<S::i32s>();
-        let gz = (self.l8 | !self.l16)
-            .select(
-                S::u32s::splat(self.l8.token(), 1),
-                S::u32s::splat(self.l8.token(), 0),
-            )
-            .bitcast::<S::i32s>();
-        let gt = (!self.l8)
-            .select(
-                S::u32s::splat(self.l8.token(), 1),
-                S::u32s::splat(self.l8.token(), 0),
-            )
-            .bitcast::<S::i32s>();
+        let zero = S::f32s::splat(self.l8.token(), 0.0);
+        let one = S::f32s::splat(self.l8.token(), 1.0);
+        let neg_one = S::f32s::splat(self.l8.token(), -1.0);
 
-        // Select signs
-        let gx = self.sign1.select(gx, gx * -1);
-        let gy = self.l24.select(self.sign2, self.sign1).select(gy, gy * -1);
-        let gz = self.l16.select(self.sign3, self.sign2).select(gz, gz * -1);
-        let gt = self.sign3.select(gt, gt * -1);
-
-        [gx, gy, gz, gt].map(|x| x.to_float())
+        let gx = self.l24.select(self.sign1.select(one, neg_one), zero);
+        let gy = (self.l16 | !self.l24).select(
+            self.l24.select(self.sign2, self.sign1).select(one, neg_one),
+            zero,
+        );
+        let gz = (self.l8 | !self.l16).select(
+            self.l16.select(self.sign3, self.sign2).select(one, neg_one),
+            zero,
+        );
+        let gt = (!self.l8).select(self.sign3.select(one, neg_one), zero);
+        [gx, gy, gz, gt]
     }
 }
 
