@@ -39,7 +39,7 @@ impl Simplex1d {
         let t20 = t0 * t0;
         let t40 = t20 * t20;
         let gx0 = gradient_1d::<S>(gi0);
-        let n0 = t40 * gx0 * x0;
+        let p0 = t40 * gx0;
 
         // Compute the contribution from the second gradient
         // n1 = grad1 * (x0 - 1) * (1 - (x0 - 1)^2)^4
@@ -48,7 +48,7 @@ impl Simplex1d {
         let t21 = t1 * t1;
         let t41 = t21 * t21;
         let gx1 = gradient_1d::<S>(gi1);
-        let n1 = t41 * gx1 * x1;
+        let p1 = t41 * gx1;
 
         // n0 + n1 =
         //    grad0 * x0 * (1 - x0^2)^4
@@ -62,12 +62,11 @@ impl Simplex1d {
         // x0 = 0.5, which we finally multiply by the maximum gradient to get the maximum value,
         // allowing us to scale into [-1, 1]
         const SCALE: f32 = 256.0 / (81.0 * 8.0);
+        let q0 = t20 * t0 * gx0;
+        let q1 = t21 * t1 * gx1;
         Sample {
-            value: (n0 + n1) * SCALE,
-            derivative: [((t20 * t0 * gx0 * x20 + t21 * t1 * gx1 * x21) * -8.0
-                + t40 * gx0
-                + t41 * gx1)
-                * SCALE],
+            value: p0.mul_add(x0, p1 * x1) * SCALE,
+            derivative: [q0.mul_add(x20, q1 * x21).mul_add(-8.0, p0 + p1) * SCALE],
         }
     }
 }
