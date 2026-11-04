@@ -153,22 +153,16 @@ impl Simplex2d {
         Sample {
             value: (n0 + n1 + n2) * SCALE,
             derivative: {
-                let temp0 = t20 * t0 * g0;
-                let mut dnoise_dx = temp0 * x0;
-                let mut dnoise_dy = temp0 * y0;
-                let temp1 = t21 * t1 * g1;
-                dnoise_dx += temp1 * x1;
-                dnoise_dy += temp1 * y1;
-                let temp2 = t22 * t2 * g2;
-                dnoise_dx += temp2 * x2;
-                dnoise_dy += temp2 * y2;
-                dnoise_dx *= -8.0;
-                dnoise_dy *= -8.0;
-                dnoise_dx += t40 * gx0 + t41 * gx1 + t42 * gx2;
-                dnoise_dy += t40 * gy0 + t41 * gy1 + t42 * gy2;
-                dnoise_dx *= SCALE;
-                dnoise_dy *= SCALE;
-                [dnoise_dx, dnoise_dy]
+                let q0 = t20 * t0 * g0;
+                let q1 = t21 * t1 * g1;
+                let q2 = t22 * t2 * g2;
+                let dnoise_dx = q2.mul_add(x2, q1.mul_add(x1, q0 * x0));
+                let dnoise_dy = q2.mul_add(y2, q1.mul_add(y1, q0 * y0));
+                let dnoise_dx =
+                    dnoise_dx.mul_add(-8.0, t40.mul_add(gx0, t41.mul_add(gx1, t42 * gx2)));
+                let dnoise_dy =
+                    dnoise_dy.mul_add(-8.0, t40.mul_add(gy0, t41.mul_add(gy1, t42 * gy2)));
+                [dnoise_dx * SCALE, dnoise_dy * SCALE]
             },
         }
     }
