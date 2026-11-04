@@ -279,37 +279,31 @@ impl Simplex3d {
         Sample {
             value: t43.mul_add(g3d, t42.mul_add(g2d, t41.mul_add(g1d, t40 * g0d))) * SCALE,
             derivative: {
-                let temp0 = t20 * t0 * g0d;
-                let mut dnoise_dx = temp0 * x0;
-                let mut dnoise_dy = temp0 * y0;
-                let mut dnoise_dz = temp0 * z0;
-                let temp1 = t21 * t1 * g1d;
-                dnoise_dx += temp1 * x1;
-                dnoise_dy += temp1 * y1;
-                dnoise_dz += temp1 * z1;
-                let temp2 = t22 * t2 * g2d;
-                dnoise_dx += temp2 * x2;
-                dnoise_dy += temp2 * y2;
-                dnoise_dz += temp2 * z2;
-                let temp3 = t23 * t3 * g3d;
-                dnoise_dx += temp3 * x3;
-                dnoise_dy += temp3 * y3;
-                dnoise_dz += temp3 * z3;
-                dnoise_dx *= -8.0;
-                dnoise_dy *= -8.0;
-                dnoise_dz *= -8.0;
+                let q0 = t20 * t0 * g0d;
+                let q1 = t21 * t1 * g1d;
+                let q2 = t22 * t2 * g2d;
+                let q3 = t23 * t3 * g3d;
+                let dnoise_dx = q3.mul_add(x3, q2.mul_add(x2, q1.mul_add(x1, q0 * x0)));
+                let dnoise_dy = q3.mul_add(y3, q2.mul_add(y2, q1.mul_add(y1, q0 * y0)));
+                let dnoise_dz = q3.mul_add(z3, q2.mul_add(z2, q1.mul_add(z1, q0 * z0)));
                 let [gx0, gy0, gz0] = g0.vector();
                 let [gx1, gy1, gz1] = g1.vector();
                 let [gx2, gy2, gz2] = g2.vector();
                 let [gx3, gy3, gz3] = g3.vector();
-                dnoise_dx += t40 * gx0 + t41 * gx1 + t42 * gx2 + t43 * gx3;
-                dnoise_dy += t40 * gy0 + t41 * gy1 + t42 * gy2 + t43 * gy3;
-                dnoise_dz += t40 * gz0 + t41 * gz1 + t42 * gz2 + t43 * gz3;
+                let dnoise_dx = dnoise_dx.mul_add(
+                    -8.0,
+                    t40.mul_add(gx0, t41.mul_add(gx1, t42.mul_add(gx2, t43 * gx3))),
+                );
+                let dnoise_dy = dnoise_dy.mul_add(
+                    -8.0,
+                    t40.mul_add(gy0, t41.mul_add(gy1, t42.mul_add(gy2, t43 * gy3))),
+                );
+                let dnoise_dz = dnoise_dz.mul_add(
+                    -8.0,
+                    t40.mul_add(gz0, t41.mul_add(gz1, t42.mul_add(gz2, t43 * gz3))),
+                );
                 // Scale into range
-                dnoise_dx *= SCALE;
-                dnoise_dy *= SCALE;
-                dnoise_dz *= SCALE;
-                [dnoise_dx, dnoise_dy, dnoise_dz]
+                [dnoise_dx * SCALE, dnoise_dy * SCALE, dnoise_dz * SCALE]
             },
         }
     }
