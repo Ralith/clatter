@@ -224,13 +224,149 @@ fn simplex_4d_deriv(bench: &mut Bencher) {
     });
 }
 
+fn simplex_1d_tiled(bench: &mut Bencher) {
+    let x: [f32; LEN + SLACK] = array::from_fn(|i| 0.5 + i as f32 * 0.2);
+    let mut out = [0.0; LEN];
+    let level = Level::new();
+    let mut offset = 0;
+    bench.iter(|| {
+        let start = offset;
+        offset = (offset + 1) & (SLACK - 1);
+        dispatch!(level, simd => {
+            sample_1d_tiled(simd, black_box(&x[start..start + LEN]), &mut out, [7]);
+            black_box(&out);
+        });
+    });
+}
+
+fn simplex_2d_tiled(bench: &mut Bencher) {
+    let x: [f32; LEN + SLACK] = array::from_fn(|i| 0.5 + i as f32 * 0.2);
+    let y = x;
+    let mut out = [0.0; LEN];
+    let level = Level::new();
+    let mut offset = 0;
+    bench.iter(|| {
+        let start = offset;
+        offset = (offset + 1) & (SLACK - 1);
+        dispatch!(level, simd => {
+            sample_2d_tiled(
+                simd,
+                [
+                    black_box(&x[start..start + LEN]),
+                    black_box(&y[start..start + LEN]),
+                ],
+                &mut out,
+                [7, 4],
+            );
+            black_box(&out);
+        });
+    });
+}
+
+fn simplex_3d_tiled(bench: &mut Bencher) {
+    let x: [f32; LEN + SLACK] = array::from_fn(|i| 0.5 + i as f32 * 0.2);
+    let y = x;
+    let z = x;
+    let mut out = [0.0; LEN];
+    let level = Level::new();
+    let mut offset = 0;
+    bench.iter(|| {
+        let start = offset;
+        offset = (offset + 1) & (SLACK - 1);
+        dispatch!(level, simd => {
+            sample_3d_tiled(
+                simd,
+                [
+                    black_box(&x[start..start + LEN]),
+                    black_box(&y[start..start + LEN]),
+                    black_box(&z[start..start + LEN]),
+                ],
+                &mut out,
+                [7, 5, 3],
+            );
+            black_box(&out);
+        });
+    });
+}
+
+fn simplex_1d_tiled_pow2(bench: &mut Bencher) {
+    let x: [f32; LEN + SLACK] = array::from_fn(|i| 0.5 + i as f32 * 0.2);
+    let mut out = [0.0; LEN];
+    let level = Level::new();
+    let mut offset = 0;
+    bench.iter(|| {
+        let start = offset;
+        offset = (offset + 1) & (SLACK - 1);
+        dispatch!(level, simd => {
+            sample_1d_tiled(simd, black_box(&x[start..start + LEN]), &mut out, [8]);
+            black_box(&out);
+        });
+    });
+}
+
+fn simplex_2d_tiled_pow2(bench: &mut Bencher) {
+    let x: [f32; LEN + SLACK] = array::from_fn(|i| 0.5 + i as f32 * 0.2);
+    let y = x;
+    let mut out = [0.0; LEN];
+    let level = Level::new();
+    let mut offset = 0;
+    bench.iter(|| {
+        let start = offset;
+        offset = (offset + 1) & (SLACK - 1);
+        dispatch!(level, simd => {
+            sample_2d_tiled(
+                simd,
+                [
+                    black_box(&x[start..start + LEN]),
+                    black_box(&y[start..start + LEN]),
+                ],
+                &mut out,
+                [8, 4],
+            );
+            black_box(&out);
+        });
+    });
+}
+
+fn simplex_3d_tiled_pow2(bench: &mut Bencher) {
+    let x: [f32; LEN + SLACK] = array::from_fn(|i| 0.5 + i as f32 * 0.2);
+    let y = x;
+    let z = x;
+    let mut out = [0.0; LEN];
+    let level = Level::new();
+    let mut offset = 0;
+    bench.iter(|| {
+        let start = offset;
+        offset = (offset + 1) & (SLACK - 1);
+        dispatch!(level, simd => {
+            sample_3d_tiled(
+                simd,
+                [
+                    black_box(&x[start..start + LEN]),
+                    black_box(&y[start..start + LEN]),
+                    black_box(&z[start..start + LEN]),
+                ],
+                &mut out,
+                [8, 8, 8],
+            );
+            black_box(&out);
+        });
+    });
+}
+
 benchmark_group!(
     benches,
     simplex_1d,
+    simplex_1d_tiled,
+    simplex_1d_tiled_pow2,
     simplex_1d_deriv,
     simplex_2d,
+    simplex_2d_tiled,
+    simplex_2d_tiled_pow2,
     simplex_2d_deriv,
     simplex_3d,
+    simplex_3d_tiled,
+    simplex_3d_tiled_pow2,
     simplex_3d_deriv,
     simplex_4d,
     simplex_4d_deriv
@@ -402,5 +538,63 @@ fn sample_4d_deriv<S: Simd>(
         d1.copy_from_slice(sample.derivative[1].as_slice());
         d2.copy_from_slice(sample.derivative[2].as_slice());
         d3.copy_from_slice(sample.derivative[3].as_slice());
+    }
+}
+
+#[inline(always)]
+fn sample_1d_tiled<S: Simd>(simd: S, x: &[f32], out: &mut [f32], period: [u32; 1]) {
+    const G: Simplex1d = Simplex1d::new();
+    for (chunk, out) in x
+        .chunks_exact(S::f32s::LEN)
+        .zip(out.chunks_exact_mut(S::f32s::LEN))
+    {
+        out.copy_from_slice(
+            G.sample_tiled::<S>([S::f32s::from_slice(simd, chunk)], period)
+                .value
+                .as_slice(),
+        )
+    }
+}
+
+#[inline(always)]
+fn sample_2d_tiled<S: Simd>(simd: S, x: [&[f32]; 2], out: &mut [f32], period: [u32; 2]) {
+    const G: Simplex2d = Simplex2d::new();
+    for ((x, y), out) in x[0]
+        .chunks_exact(S::f32s::LEN)
+        .zip(x[1].chunks_exact(S::f32s::LEN))
+        .zip(out.chunks_exact_mut(S::f32s::LEN))
+    {
+        out.copy_from_slice(
+            G.sample_tiled::<S>(
+                [S::f32s::from_slice(simd, x), S::f32s::from_slice(simd, y)],
+                period,
+            )
+            .value
+            .as_slice(),
+        )
+    }
+}
+
+#[inline(always)]
+fn sample_3d_tiled<S: Simd>(simd: S, x: [&[f32]; 3], out: &mut [f32], period: [u32; 3]) {
+    const G: Simplex3d = Simplex3d::new();
+    for (((x, y), z), out) in x[0]
+        .chunks_exact(S::f32s::LEN)
+        .zip(x[1].chunks_exact(S::f32s::LEN))
+        .zip(x[2].chunks_exact(S::f32s::LEN))
+        .zip(out.chunks_exact_mut(S::f32s::LEN))
+    {
+        out.copy_from_slice(
+            G.sample_tiled::<S>(
+                [
+                    S::f32s::from_slice(simd, x),
+                    S::f32s::from_slice(simd, y),
+                    S::f32s::from_slice(simd, z),
+                ],
+                period,
+            )
+            .value
+            .as_slice(),
+        )
     }
 }
