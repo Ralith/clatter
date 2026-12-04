@@ -40,8 +40,7 @@ impl Simplex1d {
     /// A `period` of `0` disables tiling (identical to [`Self::sample`]).
     #[inline(always)]
     pub fn sample_tiled<S: Simd>(&self, point: [S::f32s; 1], [period]: [u32; 1]) -> Sample<S, 1> {
-        let ([[i0], [i1]], [[x0], [x1]]) = grid::Simplex.get::<S>(point);
-        let d1 = i1 - i0;
+        let ([i0], [[d1]], [[x0], [x1]]) = grid::Simplex.get::<S>(point);
         let i0 = grid::wrap_period::<S>(i0, period);
         let i1 = grid::wrap_step_pos::<S>(i0, d1, period);
 
@@ -190,12 +189,10 @@ impl Simplex2d {
     /// element to `0` disables tiling along that axis.
     #[inline(always)]
     pub fn sample_tiled<S: Simd>(&self, point: [S::f32s; 2], [px, py]: [u32; 2]) -> Sample<S, 2> {
-        let ([[i0, j0], [i1, j1], [i2, j2]], [[x0, y0], [x1, y1], [x2, y2]]) =
+        let ([i0, j0], [[di1, dj1], [di2, dj2]], [[x0, y0], [x1, y1], [x2, y2]]) =
             grid::Simplex.get::<S>(point);
 
         let py2 = py * 2;
-        let (di1, dj1) = (i1 - i0, j1 - j0);
-        let (di2, dj2) = (i2 - i0, j2 - j0);
         let i0 = grid::wrap_period::<S>(i0, px);
         let j0 = grid::wrap_period::<S>(j0, py2);
         let i1 = grid::wrap_step_signed::<S>(i0, di1, px);
@@ -318,13 +315,10 @@ impl Simplex3d {
         point: [S::f32s; 3],
         [px, py, pz]: [u32; 3],
     ) -> Sample<S, 3> {
-        let ([p0, p1, p2, p3], [[x0, y0, z0], [x1, y1, z1], [x2, y2, z2], [x3, y3, z3]]) =
+        let (p0, [d1, d2, d3], [[x0, y0, z0], [x1, y1, z1], [x2, y2, z2], [x3, y3, z3]]) =
             grid::Simplex.get::<S>(point);
 
         let period2 = [px * 2, py * 2, pz * 2];
-        let d1 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
-        let d2 = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
-        let d3 = [p3[0] - p0[0], p3[1] - p0[1], p3[2] - p0[2]];
         let p0 = wrap_period_3d::<S>(p0, period2);
         let p1 = wrap_step_signed_3d::<S>(p0, d1, period2);
         let p2 = wrap_step_pos_3d::<S>(p0, d2, period2);
@@ -536,9 +530,14 @@ impl Simplex4d {
     #[inline(always)]
     pub fn sample<S: Simd>(&self, point: [S::f32s; 4]) -> Sample<S, 4> {
         let (
-            [p0, p1, p2, p3, p4],
+            p0,
+            [d1, d2, d3, d4],
             [[x0, y0, z0, w0], [x1, y1, z1, w1], [x2, y2, z2, w2], [x3, y3, z3, w3], [x4, y4, z4, w4]],
         ) = grid::Simplex.get::<S>(point);
+        let p1 = [p0[0] + d1[0], p0[1] + d1[1], p0[2] + d1[2], p0[3] + d1[3]];
+        let p2 = [p0[0] + d2[0], p0[1] + d2[1], p0[2] + d2[2], p0[3] + d2[3]];
+        let p3 = [p0[0] + d3[0], p0[1] + d3[1], p0[2] + d3[2], p0[3] + d3[3]];
+        let p4 = [p0[0] + d4[0], p0[1] + d4[1], p0[2] + d4[2], p0[3] + d4[3]];
 
         //
         // Hash the integer coordinates

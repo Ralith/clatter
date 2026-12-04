@@ -7,12 +7,19 @@ pub trait Grid<const DIMENSION: usize> {
     /// Array containing a `T` per dimension per vertex
     type VertexArray<T>: AsRef<[[T; DIMENSION]]>;
 
-    /// Compute integer coordinates of and vectors to `point` from each vertex in the cell enclosing
-    /// `point`
+    /// Array containing a `T` per dimension for each non-base vertex (relative to vertex 0)
+    type OffsetArray<T>: AsRef<[[T; DIMENSION]]>;
+
+    /// Compute the base vertex integer coordinates, integer offsets from the base vertex to each
+    /// remaining vertex, and vectors to `point` from each vertex in the cell enclosing `point`
     fn get<S: Simd>(
         &self,
         point: [S::f32s; DIMENSION],
-    ) -> (Self::VertexArray<S::i32s>, Self::VertexArray<S::f32s>);
+    ) -> (
+        [S::i32s; DIMENSION],
+        Self::OffsetArray<S::i32s>,
+        Self::VertexArray<S::f32s>,
+    );
 }
 
 /// A regular grid of simplices, the simplest possible polytope in a given dimension
@@ -22,15 +29,18 @@ impl Grid<1> for Simplex {
     const VERTICES: usize = 2;
 
     type VertexArray<T> = [[T; 1]; 2];
+    type OffsetArray<T> = [[T; 1]; 1];
 
     #[inline(always)]
-    fn get<S: Simd>(&self, [x]: [S::f32s; 1]) -> ([[S::i32s; 1]; 2], [[S::f32s; 1]; 2]) {
+    fn get<S: Simd>(
+        &self,
+        [x]: [S::f32s; 1],
+    ) -> ([S::i32s; 1], [[S::i32s; 1]; 1], [[S::f32s; 1]; 2]) {
         let i = x.floor();
         let i0 = i.to_int();
-        let i1 = i0 + 1;
         let x0 = x - i;
         let x1 = x0 - 1.0;
-        ([[i0], [i1]], [[x0], [x1]])
+        ([i0], [[S::i32s::splat(x.token(), 1)]], [[x0], [x1]])
     }
 }
 
@@ -38,9 +48,13 @@ impl Grid<2> for Simplex {
     const VERTICES: usize = 3;
 
     type VertexArray<T> = [[T; 2]; 3];
+    type OffsetArray<T> = [[T; 2]; 2];
 
     #[inline(always)]
-    fn get<S: Simd>(&self, [x, y]: [S::f32s; 2]) -> ([[S::i32s; 2]; 3], [[S::f32s; 2]; 3]) {
+    fn get<S: Simd>(
+        &self,
+        [x, y]: [S::f32s; 2],
+    ) -> ([S::i32s; 2], [[S::i32s; 2]; 2], [[S::f32s; 2]; 3]) {
         const INV_SQRT_3: f32 = 0.5773502691896257; // 1 / sqrt(3)
         const TWO_INV_SQRT_3: f32 = 1.1547005383792515; // 2 / sqrt(3)
         const HALF_SQRT_3: f32 = 0.8660254037844386; // sqrt(3) / 2
@@ -61,12 +75,6 @@ impl Grid<2> for Simplex {
 
         // Lower triangle (fu > fv) uses vertex (i0 + 1, j0); upper uses (i0, j0 + 1).
         let lower = fu.simd_gt(fv);
-        let one = S::i32s::splat(simd, 1);
-        let zero = S::i32s::splat(simd, 0);
-        let i1 = i0 + lower.select(one, zero);
-        let j1 = j0 + lower.select(zero, one);
-        let i2 = i0 + one;
-        let j2 = j0 + one;
 
         // Unskewed Euclidean displacement vectors from each vertex to `point`.
         let dx0 = fv.mul_add(S::f32s::splat(simd, -0.5), fu);
@@ -79,12 +87,17 @@ impl Grid<2> for Simplex {
         // Convert skewed indices (i, j) to rectangular indices (rx, ry) = (i - (j >> 1), j).
         // Shifting x by px shifts rx by px (ry unchanged); shifting y by py * sqrt(3) shifts ry
         // by 2 * py while leaving rx unchanged, decoupling X and Y wrapping.
+        let one = S::i32s::splat(simd, 1);
+        let zero = S::i32s::splat(simd, 0);
         let rx0 = i0 - (j0 >> 1);
-        let rx1 = i1 - (j1 >> 1);
-        let rx2 = i2 - (j2 >> 1);
+        let j0_odd = j0 & one;
+        let drx1 = lower.select(one, zero - j0_odd);
+        let dj1 = lower.select(zero, one);
+        let drx2 = one - j0_odd;
 
         (
-            [[rx0, j0], [rx1, j1], [rx2, j2]],
+            [rx0, j0],
+            [[drx1, dj1], [drx2, one]],
             [[dx0, dy0], [dx1, dy1], [dx2, dy2]],
         )
     }
@@ -94,9 +107,13 @@ impl Grid<3> for Simplex {
     const VERTICES: usize = 4;
 
     type VertexArray<T> = [[T; 3]; 4];
+    type OffsetArray<T> = [[T; 3]; 3];
 
     #[inline(always)]
-    fn get<S: Simd>(&self, [x, y, z]: [S::f32s; 3]) -> ([[S::i32s; 3]; 4], [[S::f32s; 3]; 4]) {
+    fn get<S: Simd>(
+        &self,
+        [x, y, z]: [S::f32s; 3],
+    ) -> ([S::i32s; 3], [[S::i32s; 3]; 3], [[S::f32s; 3]; 4]) {
         let simd = x.token();
         // Transform into skewed coordinates (u, v, w) of the axis-aligned BCC tetrahedral lattice
         // (psrdnoise3's M transform): u = y + z, v = x + z, w = x + y.
@@ -140,17 +157,17 @@ impl Grid<3> for Simplex {
         let zero = S::i32s::splat(simd, 0);
         let two = S::i32s::splat(simd, 2);
 
-        let x2_1 = x2_0 + step1_u.select(neg_one, one);
-        let y2_1 = y2_0 + step1_v.select(neg_one, one);
-        let z2_1 = z2_0 + step1_w.select(neg_one, one);
-
-        let x2_2 = x2_0 + step2_u.select(zero, two);
-        let y2_2 = y2_0 + step2_v.select(zero, two);
-        let z2_2 = z2_0 + step2_w.select(zero, two);
-
-        let x2_3 = x2_0 + one;
-        let y2_3 = y2_0 + one;
-        let z2_3 = z2_0 + one;
+        let d1 = [
+            step1_u.select(neg_one, one),
+            step1_v.select(neg_one, one),
+            step1_w.select(neg_one, one),
+        ];
+        let d2 = [
+            step2_u.select(zero, two),
+            step2_v.select(zero, two),
+            step2_w.select(zero, two),
+        ];
+        let d3 = [one, one, one];
 
         // Unskewed Euclidean displacement vectors from each vertex to `point`.
         let s = (fu + fv + fw) * 0.5;
@@ -173,12 +190,8 @@ impl Grid<3> for Simplex {
         let dz3 = dz0 - 0.5;
 
         (
-            [
-                [x2_0, y2_0, z2_0],
-                [x2_1, y2_1, z2_1],
-                [x2_2, y2_2, z2_2],
-                [x2_3, y2_3, z2_3],
-            ],
+            [x2_0, y2_0, z2_0],
+            [d1, d2, d3],
             [
                 [dx0, dy0, dz0],
                 [dx1, dy1, dz1],
@@ -193,9 +206,13 @@ impl Grid<4> for Simplex {
     const VERTICES: usize = 5;
 
     type VertexArray<T> = [[T; 4]; 5];
+    type OffsetArray<T> = [[T; 4]; 4];
 
     #[inline(always)]
-    fn get<S: Simd>(&self, [x, y, z, w]: [S::f32s; 4]) -> ([[S::i32s; 4]; 5], [[S::f32s; 4]; 5]) {
+    fn get<S: Simd>(
+        &self,
+        [x, y, z, w]: [S::f32s; 4],
+    ) -> ([S::i32s; 4], [[S::i32s; 4]; 4], [[S::f32s; 4]; 5]) {
         let skew = skew_factor(4);
         let unskew = -unskew_factor(4);
 
@@ -278,12 +295,12 @@ impl Grid<4> for Simplex {
         let w4 = w0 + (4.0 * unskew - 1.0);
 
         (
+            [i, j, k, l],
             [
-                [i, j, k, l],
-                [i - i1, j - j1, k - k1, l - l1],
-                [i - i2, j - j2, k - k2, l - l2],
-                [i - i3, j - j3, k - k3, l - l3],
-                [i, j, k, l].map(|x| x + _1),
+                [_0 - i1, _0 - j1, _0 - k1, _0 - l1],
+                [_0 - i2, _0 - j2, _0 - k2, _0 - l2],
+                [_0 - i3, _0 - j3, _0 - k3, _0 - l3],
+                [_1, _1, _1, _1],
             ],
             [
                 [x0, y0, z0, w0],
