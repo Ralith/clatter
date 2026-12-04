@@ -1,4 +1,4 @@
-use fearless_simd::{ExtractToken, Select, Simd, SimdBase, SimdCvtFloat, SimdFloat, SimdInt, SimdMask};
+use fearless_simd::{ExtractToken, Select, Simd, SimdBase, SimdFloat, SimdInt, SimdMask};
 
 /// A distribution of points across a space
 pub trait Grid<const DIMENSION: usize> {
@@ -41,37 +41,51 @@ impl Grid<2> for Simplex {
 
     #[inline(always)]
     fn get<S: Simd>(&self, [x, y]: [S::f32s; 2]) -> ([[S::i32s; 2]; 3], [[S::f32s; 2]; 3]) {
-        let skew = skew_factor(2);
-        let unskew = -unskew_factor(2);
+        const INV_SQRT_3: f32 = 0.5773502691896257; // 1 / sqrt(3)
+        const TWO_INV_SQRT_3: f32 = 1.1547005383792515; // 2 / sqrt(3)
+        const HALF_SQRT_3: f32 = 0.8660254037844386; // sqrt(3) / 2
 
-        // Skew to distort simplexes with side length sqrt(2)/sqrt(3) until they make up
-        // squares
-        let s = (x + y) * skew;
-        let ips = (x + s).floor();
-        let jps = (y + s).floor();
+        let simd = x.token();
+        // Skew into unit-square coordinates (u, v) of an isotropic axis-aligned equilateral
+        // triangle lattice with unit horizontal spacing and row height sqrt(3) / 2.
+        let v = y * TWO_INV_SQRT_3;
+        let u = y.mul_add(S::f32s::splat(simd, INV_SQRT_3), x);
 
-        // Integer coordinates for the base vertex of the triangle
-        let i = ips.to_int();
-        let j = jps.to_int();
+        let i0_f = u.floor();
+        let j0_f = v.floor();
+        let i0 = i0_f.to_int::<S::i32s>();
+        let j0 = j0_f.to_int::<S::i32s>();
 
-        let t = S::f32s::float_from(i + j) * unskew;
+        let fu = u - i0_f;
+        let fv = v - j0_f;
 
-        // Unskewed distances to the first point of the enclosing simplex
-        let x0: S::f32s = x - (ips - t);
-        let y0: S::f32s = y - (jps - t);
+        // Lower triangle (fu > fv) uses vertex (i0 + 1, j0); upper uses (i0, j0 + 1).
+        let lower = fu.simd_gt(fv);
+        let one = S::i32s::splat(simd, 1);
+        let zero = S::i32s::splat(simd, 0);
+        let i1 = i0 + lower.select(one, zero);
+        let j1 = j0 + lower.select(zero, one);
+        let i2 = i0 + one;
+        let j2 = j0 + one;
 
-        let i1 = (x0.simd_ge(y0)).to_vector();
-        let j1 = (y0.simd_gt(x0)).to_vector();
+        // Unskewed Euclidean displacement vectors from each vertex to `point`.
+        let dx0 = fv.mul_add(S::f32s::splat(simd, -0.5), fu);
+        let dy0 = fv * HALF_SQRT_3;
+        let dx1 = dx0 + lower.select(S::f32s::splat(simd, -1.0), S::f32s::splat(simd, 0.5));
+        let dy1 = lower.select(dy0, dy0 - HALF_SQRT_3);
+        let dx2 = dx0 - 0.5;
+        let dy2 = dy0 - HALF_SQRT_3;
 
-        // Distances to the second and third points of the enclosing simplex
-        let x1 = x0 + S::f32s::float_from(i1) + unskew;
-        let y1 = y0 + S::f32s::float_from(j1) + unskew;
-        let x2 = x0 - 1.0 + 2.0 * unskew;
-        let y2 = y0 - 1.0 + 2.0 * unskew;
+        // Convert skewed indices (i, j) to rectangular indices (rx, ry) = (i - (j >> 1), j).
+        // Shifting x by px shifts rx by px (ry unchanged); shifting y by py * sqrt(3) shifts ry
+        // by 2 * py while leaving rx unchanged, decoupling X and Y wrapping.
+        let rx0 = i0 - (j0 >> 1);
+        let rx1 = i1 - (j1 >> 1);
+        let rx2 = i2 - (j2 >> 1);
 
         (
-            [[i, j], [i - i1, j - j1], [i + 1, j + 1]],
-            [[x0, y0], [x1, y1], [x2, y2]],
+            [[rx0, j0], [rx1, j1], [rx2, j2]],
+            [[dx0, dy0], [dx1, dy1], [dx2, dy2]],
         )
     }
 }

@@ -107,12 +107,34 @@ fn gradient_1d<S: Simd>(hash: S::u32s) -> S::f32s {
     h_and_8.select(v, -v)
 }
 
+/// 2D simplex noise on an isotropic, axis-aligned equilateral triangle lattice.
+///
+/// Output values are normalized to `[-1, 1]`, and [`Self::sample`] / [`Self::sample_tiled`] also
+/// return exact analytical partial derivatives.
+///
+/// # Native Tiling
+///
+/// Triangles have unit horizontal edge length and row height `√3 / 2`, repeating vertically with
+/// identical horizontal alignment every two rows (height `√3`). Accordingly, [`Self::sample_tiled`]
+/// accepts a `[px, py]` period where:
+///
+/// - `px` is the horizontal period in unit steps (physical width `px as f32`).
+/// - `py` is the vertical period in **row-pairs** (physical height `py as f32 * √3`), so every
+///   `u32` value is valid with no parity restriction.
+/// - Setting either axis to `0` disables tiling along that axis.
+///
+/// Use [`Self::tile_size`] to obtain the physical `[width, height]` of a tile, and
+/// [`Self::nearest_square_period`] to pick a `[px, py]` whose tile is as close to square as
+/// possible. These helpers are specific to `Simplex2d` because 1D and 3D have unit period spacing
+/// on all axes.
 #[derive(Debug, Clone)]
 pub struct Simplex2d {
     seed: i32,
 }
 
 impl Simplex2d {
+    const SQRT_3: f32 = 1.7320508075688772;
+
     #[inline]
     pub const fn new() -> Self {
         Self { seed: 0 }
@@ -124,10 +146,56 @@ impl Simplex2d {
         Self { seed: rng.random() }
     }
 
+    /// Compute the physical domain size of one tile for the given `period`.
+    ///
+    /// This helper is specific to 2D because an isotropic equilateral triangle lattice has row
+    /// height `√3 / 2` and repeats vertically every two rows (`√3`), so `period[1]` counts
+    /// row-pairs rather than unit steps. In 1D and 3D all axes have unit period spacing
+    /// (`period[i] as f32`).
+    #[inline]
+    pub const fn tile_size(period: [u32; 2]) -> [f32; 2] {
+        [period[0] as f32, period[1] as f32 * Self::SQRT_3]
+    }
+
+    /// Find a `[px, py]` period whose physical [`Self::tile_size`] is as close as possible to a
+    /// square of side length `approx_size`.
+    ///
+    /// This helper is specific to 2D because the vertical repeat interval is `√3` rather than `1`.
+    /// In 1D and 3D `[n]` and `[n, n, n]` are already exact segments/cubes.
+    #[inline]
+    pub const fn nearest_square_period(approx_size: f32) -> [u32; 2] {
+        if approx_size <= 1.0 {
+            return [1, 1];
+        }
+        let px = (approx_size + 0.5) as u32;
+        let py = (approx_size / Self::SQRT_3 + 0.5) as u32;
+        [if px == 0 { 1 } else { px }, if py == 0 { 1 } else { py }]
+    }
+
     #[inline(always)]
     pub fn sample<S: Simd>(&self, point: [S::f32s; 2]) -> Sample<S, 2> {
+        self.sample_tiled::<S>(point, [0, 0])
+    }
+
+    /// Sample 2D simplex noise that tiles seamlessly with the given `period`.
+    ///
+    /// `period[0]` is the horizontal period in unit steps, and `period[1]` is the vertical period
+    /// in row-pairs (physical height `period[1] * √3`, see [`Self::tile_size`]). Setting either
+    /// element to `0` disables tiling along that axis.
+    #[inline(always)]
+    pub fn sample_tiled<S: Simd>(&self, point: [S::f32s; 2], [px, py]: [u32; 2]) -> Sample<S, 2> {
         let ([[i0, j0], [i1, j1], [i2, j2]], [[x0, y0], [x1, y1], [x2, y2]]) =
             grid::Simplex.get::<S>(point);
+
+        let py2 = py * 2;
+        let (di1, dj1) = (i1 - i0, j1 - j0);
+        let (di2, dj2) = (i2 - i0, j2 - j0);
+        let i0 = grid::wrap_period::<S>(i0, px);
+        let j0 = grid::wrap_period::<S>(j0, py2);
+        let i1 = grid::wrap_step_signed::<S>(i0, di1, px);
+        let j1 = grid::wrap_step_pos::<S>(j0, dj1, py2);
+        let i2 = grid::wrap_step_pos::<S>(i0, di2, px);
+        let j2 = grid::wrap_step_pos::<S>(j0, dj2, py2);
 
         let seed = S::i32s::splat(i0.token(), self.seed);
         let gi0 = hash::pcg_3d::<S>([i0, j0, seed].map(|x| x.bitcast()))[0];
@@ -135,10 +203,10 @@ impl Simplex2d {
         let gi2 = hash::pcg_3d::<S>([i2, j2, seed].map(|x| x.bitcast()))[0];
 
         // Weights associated with the gradients at each corner
-        // These FMA operations are equivalent to: let t = max(0, 0.5 - x*x - y*y)
-        let t0 = y0.mul_add(-y0, x0.mul_add(-x0, 0.5f32)).max(0.0f32);
-        let t1 = y1.mul_add(-y1, x1.mul_add(-x1, 0.5)).max(0.0);
-        let t2 = y2.mul_add(-y2, x2.mul_add(-x2, 0.5)).max(0.0);
+        // These FMA operations are equivalent to: let t = max(0, 0.75 - x*x - y*y)
+        let t0 = y0.mul_add(-y0, x0.mul_add(-x0, 0.75f32)).max(0.0f32);
+        let t1 = y1.mul_add(-y1, x1.mul_add(-x1, 0.75)).max(0.0);
+        let t2 = y2.mul_add(-y2, x2.mul_add(-x2, 0.75)).max(0.0);
 
         let t20 = t0 * t0;
         let t40 = t20 * t20;
@@ -158,7 +226,7 @@ impl Simplex2d {
         let n2 = t42 * g2;
 
         // Scaling factor found by numerical optimization
-        const SCALE: f32 = 45.26450774985561631259;
+        const SCALE: f32 = 7.168233430070755;
 
         Sample {
             value: (n0 + n1 + n2) * SCALE,
@@ -766,6 +834,92 @@ mod tests {
             }
         }
         assert!(avg_err < 1e-3);
+    }
+
+    #[test]
+    fn simplex_2d_tiled() {
+        const G: Simplex2d = Simplex2d::new();
+
+        // Period [0, 0] matches untiled sample
+        for y in -10..10 {
+            for x in -10..10 {
+                let px = x as f32 * 0.23 + 0.05;
+                let py = y as f32 * 0.23 + 0.05;
+                let a = G.sample::<S>([f32x4::splat(SIMD, px), f32x4::splat(SIMD, py)]);
+                let b =
+                    G.sample_tiled::<S>([f32x4::splat(SIMD, px), f32x4::splat(SIMD, py)], [0, 0]);
+                assert_eq!(a.value[0], b.value[0]);
+                assert_eq!(a.derivative[0][0], b.derivative[0][0]);
+                assert_eq!(a.derivative[1][0], b.derivative[1][0]);
+            }
+        }
+
+        // Exact periodicity in X, Y, and both X+Y across positive and negative shifts
+        for period in [[1, 1], [2, 1], [3, 2], [7, 4], [8, 5]] {
+            let [tx, ty] = Simplex2d::tile_size(period);
+            for iy in -6..12 {
+                for ix in -6..12 {
+                    let x = ix as f32 * 0.27 + 0.07;
+                    let y = iy as f32 * 0.27 + 0.11;
+                    let base =
+                        G.sample_tiled::<S>([f32x4::splat(SIMD, x), f32x4::splat(SIMD, y)], period);
+                    for (sx, sy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (2.0, -1.0)] {
+                        let shifted = G.sample_tiled::<S>(
+                            [f32x4::splat(SIMD, x + sx * tx), f32x4::splat(SIMD, y + sy * ty)],
+                            period,
+                        );
+                        assert!(
+                            (base.value[0] - shifted.value[0]).abs() < 1e-4,
+                            "value mismatch at ({x}, {y}) period={period:?} shift=({sx}, {sy}): {} vs {}",
+                            base.value[0],
+                            shifted.value[0]
+                        );
+                        assert!(
+                            (base.derivative[0][0] - shifted.derivative[0][0]).abs() < 1e-3,
+                            "dx mismatch at ({x}, {y}) period={period:?} shift=({sx}, {sy}): {} vs {}",
+                            base.derivative[0][0],
+                            shifted.derivative[0][0]
+                        );
+                        assert!(
+                            (base.derivative[1][0] - shifted.derivative[1][0]).abs() < 1e-3,
+                            "dy mismatch at ({x}, {y}) period={period:?} shift=({sx}, {sy}): {} vs {}",
+                            base.derivative[1][0],
+                            shifted.derivative[1][0]
+                        );
+                    }
+                }
+            }
+        }
+
+        // Per-axis optional tiling: X-only and Y-only
+        let [tx, ty] = Simplex2d::tile_size([3, 2]);
+        for i in -10..10 {
+            let x = i as f32 * 0.31 + 0.09;
+            let y = i as f32 * 0.19 - 0.13;
+            let a = G.sample_tiled::<S>([f32x4::splat(SIMD, x), f32x4::splat(SIMD, y)], [3, 0]);
+            let b = G.sample_tiled::<S>(
+                [f32x4::splat(SIMD, x + tx), f32x4::splat(SIMD, y)],
+                [3, 0],
+            );
+            assert!((a.value[0] - b.value[0]).abs() < 1e-4);
+
+            let c = G.sample_tiled::<S>([f32x4::splat(SIMD, x), f32x4::splat(SIMD, y)], [0, 2]);
+            let d = G.sample_tiled::<S>(
+                [f32x4::splat(SIMD, x), f32x4::splat(SIMD, y + ty)],
+                [0, 2],
+            );
+            assert!((c.value[0] - d.value[0]).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn simplex_2d_helpers() {
+        assert_eq!(Simplex2d::nearest_square_period(0.0), [1, 1]);
+        assert_eq!(Simplex2d::nearest_square_period(-5.0), [1, 1]);
+        assert_eq!(Simplex2d::nearest_square_period(7.0), [7, 4]);
+        let [w, h] = Simplex2d::tile_size([7, 4]);
+        assert!((w - 7.0).abs() < 1e-6);
+        assert!((h - 4.0 * 3.0f32.sqrt()).abs() < 1e-5);
     }
 
     #[test]
