@@ -252,6 +252,62 @@ impl Grid<4> for Simplex {
     }
 }
 
+/// Wrap integer lattice coordinates into `[0, period)` using Euclidean modulo.
+///
+/// A `period` of `0` disables wrapping and returns `v` unchanged.
+#[inline(always)]
+pub fn wrap_period<S: Simd>(v: S::i32s, period: u32) -> S::i32s {
+    if period == 0 {
+        return v;
+    }
+    let simd = v.token();
+    if period.is_power_of_two() {
+        return v & S::i32s::splat(simd, (period - 1) as i32);
+    }
+    let p_i = S::i32s::splat(simd, period as i32);
+    let inv_p = S::f32s::splat(simd, 1.0 / period as f32);
+    let q = (v.to_float::<S::f32s>() * inv_p)
+        .floor()
+        .to_int::<S::i32s>();
+    let r = v - q * p_i;
+    // Correct any 1-ULP rounding error from `v * inv_p` near multiples of `period`.
+    let r = r.simd_ge(p_i).select(r - p_i, r);
+    r.simd_lt(S::i32s::splat(simd, 0)).select(r + p_i, r)
+}
+
+/// Wrap `base + delta` into `[0, period)` where `base` is already in `[0, period)` and
+/// `0 <= delta <= period` (e.g. a simplex vertex offset from vertex 0).
+#[inline(always)]
+pub fn wrap_step_pos<S: Simd>(base: S::i32s, delta: S::i32s, period: u32) -> S::i32s {
+    let v = base + delta;
+    if period == 0 {
+        return v;
+    }
+    let simd = v.token();
+    if period.is_power_of_two() {
+        return v & S::i32s::splat(simd, (period - 1) as i32);
+    }
+    let p_i = S::i32s::splat(simd, period as i32);
+    v.simd_ge(p_i).select(v - p_i, v)
+}
+
+/// Wrap `base + delta` into `[0, period)` where `base` is already in `[0, period)` and
+/// `-period <= delta <= period` (e.g. a signed simplex vertex offset from vertex 0).
+#[inline(always)]
+pub fn wrap_step_signed<S: Simd>(base: S::i32s, delta: S::i32s, period: u32) -> S::i32s {
+    let v = base + delta;
+    if period == 0 {
+        return v;
+    }
+    let simd = v.token();
+    if period.is_power_of_two() {
+        return v & S::i32s::splat(simd, (period - 1) as i32);
+    }
+    let p_i = S::i32s::splat(simd, period as i32);
+    let v = v.simd_ge(p_i).select(v - p_i, v);
+    v.simd_lt(S::i32s::splat(simd, 0)).select(v + p_i, v)
+}
+
 #[inline(always)]
 pub fn skew_factor(dimension: usize) -> f32 {
     (((dimension + 1) as f32).sqrt() - 1.0) / dimension as f32
@@ -277,5 +333,23 @@ mod tests {
         assert_abs_diff_eq!(unskew_factor(2), -(3.0 - 3.0f32.sqrt()) / 6.0);
         assert_abs_diff_eq!(unskew_factor(3), -1.0 / 6.0);
         assert_abs_diff_eq!(unskew_factor(4), -(5.0 - 5.0f32.sqrt()) / 20.0);
+    }
+
+    #[test]
+    fn wrap_period_exact() {
+        use fearless_simd::{i32x4, Fallback};
+
+        let simd = Fallback::new();
+        for period in [0u32, 1, 2, 3, 4, 7, 16, 49, 100] {
+            for v in -250..=250 {
+                let got = wrap_period::<Fallback>(i32x4::splat(simd, v), period)[0];
+                let expected = if period == 0 {
+                    v
+                } else {
+                    v.rem_euclid(period as i32)
+                };
+                assert_eq!(got, expected, "v={v}, period={period}");
+            }
+        }
     }
 }

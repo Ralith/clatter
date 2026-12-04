@@ -26,7 +26,18 @@ impl Simplex1d {
 
     #[inline(always)]
     pub fn sample<S: Simd>(&self, point: [S::f32s; 1]) -> Sample<S, 1> {
+        self.sample_tiled::<S>(point, [0])
+    }
+
+    /// Sample 1D simplex noise that tiles seamlessly with the given integer `period`.
+    ///
+    /// A `period` of `0` disables tiling (identical to [`Self::sample`]).
+    #[inline(always)]
+    pub fn sample_tiled<S: Simd>(&self, point: [S::f32s; 1], [period]: [u32; 1]) -> Sample<S, 1> {
         let ([[i0], [i1]], [[x0], [x1]]) = grid::Simplex.get::<S>(point);
+        let d1 = i1 - i0;
+        let i0 = grid::wrap_period::<S>(i0, period);
+        let i1 = grid::wrap_step_pos::<S>(i0, d1, period);
 
         // Select gradients
         let gi0 = hash::esgtsa::<S>((i0 ^ self.seed).bitcast());
@@ -646,6 +657,44 @@ mod tests {
                 / (SEEDS * POINTS * 2) as f32;
         }
         assert!(avg_err < 1e-3);
+    }
+
+    #[test]
+    fn simplex_1d_tiled() {
+        const G: Simplex1d = Simplex1d::new();
+        // Period 0 matches untiled sample
+        for i in -50..50 {
+            let x = i as f32 * 0.17;
+            let a = G.sample::<S>([f32x4::splat(SIMD, x)]);
+            let b = G.sample_tiled::<S>([f32x4::splat(SIMD, x)], [0]);
+            assert_eq!(a.value[0], b.value[0]);
+            assert_eq!(a.derivative[0][0], b.derivative[0][0]);
+        }
+
+        // Exact periodicity across positive and negative shifts
+        for period in [1u32, 2, 3, 7, 16] {
+            let p = period as f32;
+            for i in -20..40 {
+                let x = i as f32 * 0.13 + 0.03;
+                let base = G.sample_tiled::<S>([f32x4::splat(SIMD, x)], [period]);
+                for shift in [-2.0, -1.0, 1.0, 3.0] {
+                    let shifted =
+                        G.sample_tiled::<S>([f32x4::splat(SIMD, x + shift * p)], [period]);
+                    assert!(
+                        (base.value[0] - shifted.value[0]).abs() < 1e-5,
+                        "value mismatch at x={x}, period={period}, shift={shift}: {} vs {}",
+                        base.value[0],
+                        shifted.value[0]
+                    );
+                    assert!(
+                        (base.derivative[0][0] - shifted.derivative[0][0]).abs() < 1e-4,
+                        "deriv mismatch at x={x}, period={period}, shift={shift}: {} vs {}",
+                        base.derivative[0][0],
+                        shifted.derivative[0][0]
+                    );
+                }
+            }
+        }
     }
 
     #[test]
