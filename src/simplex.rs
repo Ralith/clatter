@@ -302,8 +302,30 @@ impl Simplex3d {
 
     #[inline(always)]
     pub fn sample<S: Simd>(&self, point: [S::f32s; 3]) -> Sample<S, 3> {
+        self.sample_tiled::<S>(point, [0, 0, 0])
+    }
+
+    /// Sample 3D simplex noise that tiles seamlessly with the given integer `period`.
+    ///
+    /// Each axis tiles with physical length `period[i] as f32`. Setting any element to `0`
+    /// disables tiling along that axis.
+    #[inline(always)]
+    pub fn sample_tiled<S: Simd>(
+        &self,
+        point: [S::f32s; 3],
+        [px, py, pz]: [u32; 3],
+    ) -> Sample<S, 3> {
         let ([p0, p1, p2, p3], [[x0, y0, z0], [x1, y1, z1], [x2, y2, z2], [x3, y3, z3]]) =
             grid::Simplex.get::<S>(point);
+
+        let period2 = [px * 2, py * 2, pz * 2];
+        let d1 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+        let d2 = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
+        let d3 = [p3[0] - p0[0], p3[1] - p0[1], p3[2] - p0[2]];
+        let p0 = wrap_period_3d::<S>(p0, period2);
+        let p1 = wrap_step_signed_3d::<S>(p0, d1, period2);
+        let p2 = wrap_step_pos_3d::<S>(p0, d2, period2);
+        let p3 = wrap_step_pos_3d::<S>(p0, d3, period2);
 
         // Compute base weight factors associated with each vertex, `0.5 - v . v` where v is the
         // difference between the sample point and the vertex.
@@ -347,7 +369,7 @@ impl Simplex3d {
         let g3d = g3.dot([x3, y3, z3]);
 
         // Scaling factor found by numerical optimization
-        const SCALE: f32 = 67.79816627147162;
+        const SCALE: f32 = 76.88075002223152;
         Sample {
             value: t43.mul_add(g3d, t42.mul_add(g2d, t41.mul_add(g1d, t40 * g0d))) * SCALE,
             derivative: {
@@ -394,6 +416,42 @@ impl Distribution<Simplex3d> for StandardUniform {
     fn sample<R: Rng + ?Sized>(&self, rng: &mut R) -> Simplex3d {
         Simplex3d::random(rng)
     }
+}
+
+/// Wrap a 3D integer lattice coordinate vector component-wise into `[0, period)`.
+#[inline(always)]
+fn wrap_period_3d<S: Simd>([i, j, k]: [S::i32s; 3], [px, py, pz]: [u32; 3]) -> [S::i32s; 3] {
+    [
+        grid::wrap_period::<S>(i, px),
+        grid::wrap_period::<S>(j, py),
+        grid::wrap_period::<S>(k, pz),
+    ]
+}
+
+#[inline(always)]
+fn wrap_step_pos_3d<S: Simd>(
+    [i, j, k]: [S::i32s; 3],
+    [di, dj, dk]: [S::i32s; 3],
+    [px, py, pz]: [u32; 3],
+) -> [S::i32s; 3] {
+    [
+        grid::wrap_step_pos::<S>(i, di, px),
+        grid::wrap_step_pos::<S>(j, dj, py),
+        grid::wrap_step_pos::<S>(k, dk, pz),
+    ]
+}
+
+#[inline(always)]
+fn wrap_step_signed_3d<S: Simd>(
+    [i, j, k]: [S::i32s; 3],
+    [di, dj, dk]: [S::i32s; 3],
+    [px, py, pz]: [u32; 3],
+) -> [S::i32s; 3] {
+    [
+        grid::wrap_step_signed::<S>(i, di, px),
+        grid::wrap_step_signed::<S>(j, dj, py),
+        grid::wrap_step_signed::<S>(k, dk, pz),
+    ]
 }
 
 /// Generates a random gradient vector from the origin towards the midpoint of an edge of a
@@ -1022,6 +1080,106 @@ mod tests {
             }
         }
         assert!(avg_err < 1e-3);
+    }
+
+    #[test]
+    fn simplex_3d_tiled() {
+        const G: Simplex3d = Simplex3d::new();
+
+        // Period [0, 0, 0] matches untiled sample
+        for z in -3..3 {
+            for y in -3..3 {
+                for x in -3..3 {
+                    let pt = [
+                        f32x4::splat(SIMD, x as f32 * 0.37 + 0.05),
+                        f32x4::splat(SIMD, y as f32 * 0.37 + 0.11),
+                        f32x4::splat(SIMD, z as f32 * 0.37 + 0.17),
+                    ];
+                    let a = G.sample::<S>(pt);
+                    let b = G.sample_tiled::<S>(pt, [0, 0, 0]);
+                    assert_eq!(a.value[0], b.value[0]);
+                    for d in 0..3 {
+                        assert_eq!(a.derivative[d][0], b.derivative[d][0]);
+                    }
+                }
+            }
+        }
+
+        // Exact periodicity across X, Y, Z and diagonal shifts (positive & negative)
+        for period in [[1, 1, 1], [2, 3, 5], [4, 4, 4]] {
+            let [tx, ty, tz] = period.map(|p| p as f32);
+            for iz in -2..4 {
+                for iy in -2..4 {
+                    for ix in -2..4 {
+                        let x = ix as f32 * 0.31 + 0.07;
+                        let y = iy as f32 * 0.31 + 0.13;
+                        let z = iz as f32 * 0.31 + 0.19;
+                        let base = G.sample_tiled::<S>(
+                            [
+                                f32x4::splat(SIMD, x),
+                                f32x4::splat(SIMD, y),
+                                f32x4::splat(SIMD, z),
+                            ],
+                            period,
+                        );
+                        for (sx, sy, sz) in [
+                            (-1.0, 0.0, 0.0),
+                            (1.0, 0.0, 0.0),
+                            (0.0, -1.0, 0.0),
+                            (0.0, 0.0, 1.0),
+                            (1.0, -1.0, 2.0),
+                        ] {
+                            let shifted = G.sample_tiled::<S>(
+                                [
+                                    f32x4::splat(SIMD, x + sx * tx),
+                                    f32x4::splat(SIMD, y + sy * ty),
+                                    f32x4::splat(SIMD, z + sz * tz),
+                                ],
+                                period,
+                            );
+                            assert!(
+                                (base.value[0] - shifted.value[0]).abs() < 1e-4,
+                                "value mismatch at ({x}, {y}, {z}) period={period:?} shift=({sx}, {sy}, {sz}): {} vs {}",
+                                base.value[0],
+                                shifted.value[0]
+                            );
+                            for d in 0..3 {
+                                assert!(
+                                    (base.derivative[d][0] - shifted.derivative[d][0]).abs() < 1e-3,
+                                    "d[{d}] mismatch at ({x}, {y}, {z}) period={period:?} shift=({sx}, {sy}, {sz}): {} vs {}",
+                                    base.derivative[d][0],
+                                    shifted.derivative[d][0]
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Mixed periodic/non-periodic: tile X and Y while leaving Z non-periodic
+        for i in -6..6 {
+            let x = i as f32 * 0.29 + 0.05;
+            let y = i as f32 * 0.23 - 0.11;
+            let z = i as f32 * 0.41 + 0.03;
+            let a = G.sample_tiled::<S>(
+                [
+                    f32x4::splat(SIMD, x),
+                    f32x4::splat(SIMD, y),
+                    f32x4::splat(SIMD, z),
+                ],
+                [3, 4, 0],
+            );
+            let b = G.sample_tiled::<S>(
+                [
+                    f32x4::splat(SIMD, x + 3.0),
+                    f32x4::splat(SIMD, y - 4.0),
+                    f32x4::splat(SIMD, z),
+                ],
+                [3, 4, 0],
+            );
+            assert!((a.value[0] - b.value[0]).abs() < 1e-4);
+        }
     }
 
     #[test]

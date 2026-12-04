@@ -97,64 +97,94 @@ impl Grid<3> for Simplex {
 
     #[inline(always)]
     fn get<S: Simd>(&self, [x, y, z]: [S::f32s; 3]) -> ([[S::i32s; 3]; 4], [[S::f32s; 3]; 4]) {
-        let skew = skew_factor(3);
-        let unskew = -unskew_factor(3);
+        let simd = x.token();
+        // Transform into skewed coordinates (u, v, w) of the axis-aligned BCC tetrahedral lattice
+        // (psrdnoise3's M transform): u = y + z, v = x + z, w = x + y.
+        let u = y + z;
+        let v = x + z;
+        let w = x + y;
 
-        // Find skewed simplex grid coordinates associated with the input coordinates
-        let f = (x + y + z) * skew;
-        let x0 = (x + f).floor();
-        let y0 = (y + f).floor();
-        let z0 = (z + f).floor();
+        let iu_f = u.floor();
+        let iv_f = v.floor();
+        let iw_f = w.floor();
+        let iu = iu_f.to_int::<S::i32s>();
+        let iv = iv_f.to_int::<S::i32s>();
+        let iw = iw_f.to_int::<S::i32s>();
 
-        // Integer grid coordinates
-        let i = x0.to_int();
-        let j = y0.to_int();
-        let k = z0.to_int();
+        let fu = u - iu_f;
+        let fv = v - iv_f;
+        let fw = w - iw_f;
 
-        let g = (x0 + y0 + z0) * unskew;
-        let x0 = x - (x0 - g);
-        let y0 = y - (y0 - g);
-        let z0 = z - (z0 - g);
+        let u_ge_v = fu.simd_ge(fv);
+        let v_ge_w = fv.simd_ge(fw);
+        let u_ge_w = fu.simd_ge(fw);
 
-        let x0_ge_y0 = x0.simd_ge(y0);
-        let y0_ge_z0 = y0.simd_ge(z0);
-        let x0_ge_z0 = x0.simd_ge(z0);
+        // Masks selecting which axes step by 1 at vertex 1 (largest) and vertex 2 (two largest).
+        let step1_u = u_ge_v & u_ge_w;
+        let step1_v = !u_ge_v & v_ge_w;
+        let step1_w = !u_ge_w & !v_ge_w;
 
-        let i1 = (x0_ge_y0 & x0_ge_z0).to_vector();
-        let j1 = (!x0_ge_y0 & y0_ge_z0).to_vector();
-        let k1 = (!x0_ge_z0 & !y0_ge_z0).to_vector();
+        let step2_u = u_ge_v | u_ge_w;
+        let step2_v = !u_ge_v | v_ge_w;
+        let step2_w = !(u_ge_w & v_ge_w);
 
-        let i2 = (x0_ge_y0 | x0_ge_z0).to_vector();
-        let j2 = (!x0_ge_y0 | y0_ge_z0).to_vector();
-        let k2 = (!(x0_ge_z0 & y0_ge_z0)).to_vector();
+        // Doubled Euclidean integer lattice coordinates 2 * (x, y, z) = (-u+v+w, u-v+w, u+v-w).
+        // Shifting an axis by integer period `p` shifts its doubled coordinate by `2 * p` while
+        // leaving the other two axes unchanged and preserving BCC parity.
+        let x2_0 = (iv + iw) - iu;
+        let y2_0 = (iu + iw) - iv;
+        let z2_0 = (iu + iv) - iw;
 
-        let v1x = i - i1;
-        let v1y = j - j1;
-        let v1z = k - k1;
+        let one = S::i32s::splat(simd, 1);
+        let neg_one = S::i32s::splat(simd, -1);
+        let zero = S::i32s::splat(simd, 0);
+        let two = S::i32s::splat(simd, 2);
 
-        let v2x = i - i2;
-        let v2y = j - j2;
-        let v2z = k - k2;
+        let x2_1 = x2_0 + step1_u.select(neg_one, one);
+        let y2_1 = y2_0 + step1_v.select(neg_one, one);
+        let z2_1 = z2_0 + step1_w.select(neg_one, one);
 
-        let v3x = i + 1;
-        let v3y = j + 1;
-        let v3z = k + 1;
+        let x2_2 = x2_0 + step2_u.select(zero, two);
+        let y2_2 = y2_0 + step2_v.select(zero, two);
+        let z2_2 = z2_0 + step2_w.select(zero, two);
 
-        let x1 = x0 + i1.to_float::<S::f32s>() + unskew;
-        let y1 = y0 + j1.to_float::<S::f32s>() + unskew;
-        let z1 = z0 + k1.to_float::<S::f32s>() + unskew;
+        let x2_3 = x2_0 + one;
+        let y2_3 = y2_0 + one;
+        let z2_3 = z2_0 + one;
 
-        let x2 = x0 + i2.to_float::<S::f32s>() + skew;
-        let y2 = y0 + j2.to_float::<S::f32s>() + skew;
-        let z2 = z0 + k2.to_float::<S::f32s>() + skew;
+        // Unskewed Euclidean displacement vectors from each vertex to `point`.
+        let s = (fu + fv + fw) * 0.5;
+        let dx0 = s - fu;
+        let dy0 = s - fv;
+        let dz0 = s - fw;
 
-        let x3 = x0 - 0.5;
-        let y3 = y0 - 0.5;
-        let z3 = z0 - 0.5;
+        let half = S::f32s::splat(simd, 0.5);
+        let neg_half = S::f32s::splat(simd, -0.5);
+        let dx1 = dx0 + step1_u.select(half, neg_half);
+        let dy1 = dy0 + step1_v.select(half, neg_half);
+        let dz1 = dz0 + step1_w.select(half, neg_half);
+
+        let dx2 = step2_u.select(dx0, dx0 - 1.0);
+        let dy2 = step2_v.select(dy0, dy0 - 1.0);
+        let dz2 = step2_w.select(dz0, dz0 - 1.0);
+
+        let dx3 = dx0 - 0.5;
+        let dy3 = dy0 - 0.5;
+        let dz3 = dz0 - 0.5;
 
         (
-            [[i, j, k], [v1x, v1y, v1z], [v2x, v2y, v2z], [v3x, v3y, v3z]],
-            [[x0, y0, z0], [x1, y1, z1], [x2, y2, z2], [x3, y3, z3]],
+            [
+                [x2_0, y2_0, z2_0],
+                [x2_1, y2_1, z2_1],
+                [x2_2, y2_2, z2_2],
+                [x2_3, y2_3, z2_3],
+            ],
+            [
+                [dx0, dy0, dz0],
+                [dx1, dy1, dz1],
+                [dx2, dy2, dz2],
+                [dx3, dy3, dz3],
+            ],
         )
     }
 }
