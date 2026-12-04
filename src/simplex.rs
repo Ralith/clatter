@@ -7,6 +7,12 @@ use rand::{
 
 use crate::{grid, hash, Grid, Sample};
 
+/// Scaling factor normalizing `Simplex2d` output into `[-1, 1]`, found by numerical optimization.
+const SCALE_2D: f32 = 7.168233430070755;
+
+/// Scaling factor normalizing `Simplex3d` output into `[-1, 1]`, found by numerical optimization.
+const SCALE_3D: f32 = 76.88075002223152;
+
 #[derive(Debug, Clone)]
 pub struct Simplex1d {
     seed: i32,
@@ -225,11 +231,8 @@ impl Simplex2d {
         let g2 = gx2 * x2 + gy2 * y2;
         let n2 = t42 * g2;
 
-        // Scaling factor found by numerical optimization
-        const SCALE: f32 = 7.168233430070755;
-
         Sample {
-            value: (n0 + n1 + n2) * SCALE,
+            value: (n0 + n1 + n2) * SCALE_2D,
             derivative: {
                 let q0 = t20 * t0 * g0;
                 let q1 = t21 * t1 * g1;
@@ -240,7 +243,7 @@ impl Simplex2d {
                     dnoise_dx.mul_add(-8.0, t40.mul_add(gx0, t41.mul_add(gx1, t42 * gx2)));
                 let dnoise_dy =
                     dnoise_dy.mul_add(-8.0, t40.mul_add(gy0, t41.mul_add(gy1, t42 * gy2)));
-                [dnoise_dx * SCALE, dnoise_dy * SCALE]
+                [dnoise_dx * SCALE_2D, dnoise_dy * SCALE_2D]
             },
         }
     }
@@ -368,10 +371,8 @@ impl Simplex3d {
         let g3 = Gradient3d::<S>::new(self.seed, p3);
         let g3d = g3.dot([x3, y3, z3]);
 
-        // Scaling factor found by numerical optimization
-        const SCALE: f32 = 76.88075002223152;
         Sample {
-            value: t43.mul_add(g3d, t42.mul_add(g2d, t41.mul_add(g1d, t40 * g0d))) * SCALE,
+            value: t43.mul_add(g3d, t42.mul_add(g2d, t41.mul_add(g1d, t40 * g0d))) * SCALE_3D,
             derivative: {
                 let q0 = t20 * t0 * g0d;
                 let q1 = t21 * t1 * g1d;
@@ -397,7 +398,7 @@ impl Simplex3d {
                     t40.mul_add(gz0, t41.mul_add(gz1, t42.mul_add(gz2, t43 * gz3))),
                 );
                 // Scale into range
-                [dnoise_dx * SCALE, dnoise_dy * SCALE, dnoise_dz * SCALE]
+                [dnoise_dx * SCALE_3D, dnoise_dy * SCALE_3D, dnoise_dz * SCALE_3D]
             },
         }
     }
@@ -968,6 +969,124 @@ mod tests {
             );
             assert!((c.value[0] - d.value[0]).abs() < 1e-4);
         }
+    }
+
+    #[test]
+    fn simplex_2d_scale() {
+        const GRADS: [(f64, f64); 8] = [
+            (1.0, 2.0), (1.0, -2.0), (-1.0, 2.0), (-1.0, -2.0),
+            (2.0, 1.0), (2.0, -1.0), (-2.0, 1.0), (-2.0, -1.0),
+        ];
+        let h = 3.0_f64.sqrt() / 2.0;
+        let eval = |u: f64, v: f64| -> f64 {
+            let x = u + 0.5 * v;
+            let y = h * v;
+            [(x, y), (x - 1.0, y), (x - 0.5, y - h)]
+                .into_iter()
+                .map(|(dx, dy)| {
+                    let t = (0.75 - dx * dx - dy * dy).max(0.0);
+                    let mg = GRADS
+                        .into_iter()
+                        .map(|(gx, gy)| gx * dx + gy * dy)
+                        .fold(f64::NEG_INFINITY, f64::max);
+                    t.powi(4) * mg
+                })
+                .sum()
+        };
+
+        // Refine from each edge midpoint and the centroid so near-equal local maxima on different
+        // edges are all explored independently.
+        let mut best = 0.0_f64;
+        for (mut bu, mut bv) in [(0.5, 0.0), (0.0, 0.5), (0.5, 0.5), (1.0 / 3.0, 1.0 / 3.0)] {
+            let mut local_best = eval(bu, bv);
+            let mut step = 0.1;
+            for _ in 0..30 {
+                let (cu, cv) = (bu, bv);
+                for du in -2..=2 {
+                    for dv in -2..=2 {
+                        let (u, v) = (cu + du as f64 * step, cv + dv as f64 * step);
+                        if u >= 0.0 && v >= 0.0 && u + v <= 1.0 {
+                            let val = eval(u, v);
+                            if val > local_best {
+                                (local_best, bu, bv) = (val, u, v);
+                            }
+                        }
+                    }
+                }
+                step *= 0.5;
+            }
+            best = best.max(local_best);
+        }
+        approx::assert_abs_diff_eq!(SCALE_2D, (1.0 / best) as f32, epsilon = 1e-6);
+    }
+
+    #[test]
+    fn simplex_3d_scale() {
+        const GRADS: [(f64, f64, f64); 12] = [
+            (1.0, 1.0, 0.0), (-1.0, 1.0, 0.0), (1.0, -1.0, 0.0), (-1.0, -1.0, 0.0),
+            (1.0, 0.0, 1.0), (-1.0, 0.0, 1.0), (1.0, 0.0, -1.0), (-1.0, 0.0, -1.0),
+            (0.0, 1.0, 1.0), (0.0, -1.0, 1.0), (0.0, 1.0, -1.0), (0.0, -1.0, -1.0),
+        ];
+        const VERTS: [(f64, f64, f64); 4] = [
+            (0.0, 0.0, 0.0),
+            (-0.5, 0.5, 0.5),
+            (0.0, 0.0, 1.0),
+            (0.5, 0.5, 0.5),
+        ];
+        let eval = |w1: f64, w2: f64, w3: f64| -> f64 {
+            let x = w1 * VERTS[1].0 + w2 * VERTS[2].0 + w3 * VERTS[3].0;
+            let y = w1 * VERTS[1].1 + w2 * VERTS[2].1 + w3 * VERTS[3].1;
+            let z = w1 * VERTS[1].2 + w2 * VERTS[2].2 + w3 * VERTS[3].2;
+            VERTS
+                .into_iter()
+                .map(|(vx, vy, vz)| {
+                    let (dx, dy, dz) = (x - vx, y - vy, z - vz);
+                    let t = (0.5 - dx * dx - dy * dy - dz * dz).max(0.0);
+                    let mg = GRADS
+                        .into_iter()
+                        .map(|(gx, gy, gz)| gx * dx + gy * dy + gz * dz)
+                        .fold(f64::NEG_INFINITY, f64::max);
+                    t.powi(4) * mg
+                })
+                .sum()
+        };
+
+        const N: usize = 24;
+        let (mut best, mut b1, mut b2, mut b3) = (0.0, 0.0, 0.0, 0.0);
+        for a in 0..=N {
+            for b in 0..=(N - a) {
+                for c in 0..=(N - a - b) {
+                    let (w1, w2, w3) = (a as f64 / N as f64, b as f64 / N as f64, c as f64 / N as f64);
+                    let val = eval(w1, w2, w3);
+                    if val > best {
+                        (best, b1, b2, b3) = (val, w1, w2, w3);
+                    }
+                }
+            }
+        }
+        let mut step = 1.0 / N as f64;
+        for _ in 0..20 {
+            let (c1, c2, c3) = (b1, b2, b3);
+            for d1 in -2..=2 {
+                for d2 in -2..=2 {
+                    for d3 in -2..=2 {
+                        let (w1, w2, w3) = (
+                            c1 + d1 as f64 * step,
+                            c2 + d2 as f64 * step,
+                            c3 + d3 as f64 * step,
+                        );
+                        if w1 >= 0.0 && w2 >= 0.0 && w3 >= 0.0 && w1 + w2 + w3 <= 1.0 {
+                            let val = eval(w1, w2, w3);
+                            if val > best {
+                                (best, b1, b2, b3) = (val, w1, w2, w3);
+                            }
+                        }
+                    }
+                }
+            }
+            step *= 0.4;
+        }
+        approx::assert_abs_diff_eq!(SCALE_3D, (1.0 / best) as f32, epsilon = 1e-4);
     }
 
     #[test]
