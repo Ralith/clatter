@@ -7,8 +7,12 @@ use rand::{
 
 use crate::{grid, hash, Grid, Sample};
 
-/// Scaling factor normalizing `Simplex2d` output into `[-1, 1]`, found by numerical optimization.
-const SCALE_2D: f32 = 7.168233430070755;
+/// Exact scaling factor normalizing `Simplex2d` output into `[-1, 1]`.
+///
+/// With unit-circle gradients and kernel `(0.75 - r^2)^4` on unit-edge equilateral triangles, the
+/// maximum occurs at an edge midpoint where two vertices sit at `r = 0.5` (`t = 0.5`), giving
+/// `2 * 0.5^4 * 0.5 = 1/16`.
+const SCALE_2D: f32 = 16.0;
 
 /// Scaling factor normalizing `Simplex3d` output into `[-1, 1]`, found by numerical optimization.
 const SCALE_3D: f32 = 76.88075002223152;
@@ -261,25 +265,34 @@ impl Distribution<Simplex2d> for StandardUniform {
     }
 }
 
+/// Map a uniform 32-bit hash to a uniform unit-length 2D gradient vector using an octant-reduced
+/// polynomial approximation of `(cos θ, sin θ)` on `[-π/4, π/4]` (~67 million orientations).
 #[inline(always)]
 fn gradient_2d<S: Simd>(hash: S::u32s) -> [S::f32s; 2] {
-    let h = hash & 7;
-
-    let mask = h.simd_lt(S::u32s::splat(hash.token(), 4));
-    let _f1 = S::f32s::splat(hash.token(), 1.0);
-    let _f2 = S::f32s::splat(hash.token(), 2.0);
-    let x_magnitude = mask.select(_f1, _f2);
-    let y_magnitude = mask.select(_f2, _f1);
-
-    let h_and_1 = (h & 1).simd_eq(0);
-    let h_and_2 = (h & 2).simd_eq(0);
-
-    let gx = mask
-        .select(h_and_1, h_and_2)
-        .select(x_magnitude, -x_magnitude);
-    let gy = mask
-        .select(h_and_2, h_and_1)
-        .select(y_magnitude, -y_magnitude);
+    let simd = hash.token();
+    let u = ((hash & 0x007f_ffff) | 0x3f80_0000).bitcast::<S::f32s>();
+    let theta = u.mul_add(
+        S::f32s::splat(simd, core::f32::consts::FRAC_PI_2),
+        S::f32s::splat(simd, -3.0 * core::f32::consts::FRAC_PI_4),
+    );
+    let t2 = theta * theta;
+    let s = theta
+        * t2.mul_add(
+            t2.mul_add(
+                S::f32s::splat(simd, 1.0 / 120.0),
+                S::f32s::splat(simd, -1.0 / 6.0),
+            ),
+            S::f32s::splat(simd, 1.0),
+        );
+    let c = t2.mul_add(
+        t2.mul_add(S::f32s::splat(simd, 1.0 / 24.0), S::f32s::splat(simd, -0.5)),
+        S::f32s::splat(simd, 1.0),
+    );
+    let swap = (hash & 0x2000_0000).simd_eq(0);
+    let sx = hash & 0x8000_0000;
+    let sy = (hash & 0x4000_0000) << 1;
+    let gx = (swap.select(c, s).bitcast::<S::u32s>() ^ sx).bitcast::<S::f32s>();
+    let gy = (swap.select(s, c).bitcast::<S::u32s>() ^ sy).bitcast::<S::f32s>();
     [gx, gy]
 }
 
@@ -972,10 +985,6 @@ mod tests {
 
     #[test]
     fn simplex_2d_scale() {
-        const GRADS: [(f64, f64); 8] = [
-            (1.0, 2.0), (1.0, -2.0), (-1.0, 2.0), (-1.0, -2.0),
-            (2.0, 1.0), (2.0, -1.0), (-2.0, 1.0), (-2.0, -1.0),
-        ];
         let h = 3.0_f64.sqrt() / 2.0;
         let eval = |u: f64, v: f64| -> f64 {
             let x = u + 0.5 * v;
@@ -983,20 +992,17 @@ mod tests {
             [(x, y), (x - 1.0, y), (x - 0.5, y - h)]
                 .into_iter()
                 .map(|(dx, dy)| {
-                    let t = (0.75 - dx * dx - dy * dy).max(0.0);
-                    let mg = GRADS
-                        .into_iter()
-                        .map(|(gx, gy)| gx * dx + gy * dy)
-                        .fold(f64::NEG_INFINITY, f64::max);
-                    t.powi(4) * mg
+                    let r2 = dx * dx + dy * dy;
+                    let t = (0.75 - r2).max(0.0);
+                    t.powi(4) * r2.sqrt()
                 })
                 .sum()
         };
 
-        // Refine from each edge midpoint and the centroid so near-equal local maxima on different
-        // edges are all explored independently.
+        // Unit-circle gradients are rotationally invariant, so all three edges are symmetric;
+        // refine from an edge midpoint and the centroid.
         let mut best = 0.0_f64;
-        for (mut bu, mut bv) in [(0.5, 0.0), (0.0, 0.5), (0.5, 0.5), (1.0 / 3.0, 1.0 / 3.0)] {
+        for (mut bu, mut bv) in [(0.5, 0.0), (1.0 / 3.0, 1.0 / 3.0)] {
             let mut local_best = eval(bu, bv);
             let mut step = 0.1;
             for _ in 0..30 {
